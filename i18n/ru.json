@@ -1,0 +1,14 @@
+{
+  "title": "Проверка сочетаний",
+  "hint.press": "Нажми сочетание клавиш",
+  "hint.keys": "Enter — копировать · Esc — закрыть",
+  "desc.free": "Ничего не назначено",
+  "desc.unknown": "Не удалось прочитать список биндов",
+  "desc.unknown.hint": "Запусти `omarchy-keycheck doctor` в терминале",
+  "desc.unknownKey": "Неизвестная клавиша (код %1)",
+  "desc.more": "ещё %1",
+  "desc.own": "твой бинд",
+  "copied": "Скопировано",
+  "history": "Раньше",
+  "banner.capture": "Перехват клавиш выключен: сочетания Hyprland могут не показываться. Запусти `omarchy-keycheck apply`."
+}

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.yinon-mitin.keycheck",
+  "name": "Key checker",
+  "version": "1.0.0",
+  "author": "yinon-mitin",
+  "description": "Press any shortcut (Super+Space, Super+Enter, Super+K...) and see what it is bound to, without running it. Esc closes, Enter copies the chord. Open with Super+Shift+K.",
+  "kinds": [
+    "panel"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "panel": "Panel.qml"
+  },
+  "license": "MIT"
+}

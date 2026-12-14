@@ -1,0 +1,14 @@
+{
+  "title": "Key checker",
+  "hint.press": "Press a shortcut",
+  "hint.keys": "Enter copies · Esc closes",
+  "desc.free": "Nothing is bound to this",
+  "desc.unknown": "Can't read the list of bindings",
+  "desc.unknown.hint": "Run `omarchy-keycheck doctor` in a terminal",
+  "desc.unknownKey": "Unknown key (code %1)",
+  "desc.more": "+%1 more",
+  "desc.own": "your binding",
+  "copied": "Copied",
+  "history": "Earlier",
+  "banner.capture": "Key capture is off: shortcuts Hyprland uses may not show here. Run `omarchy-keycheck apply`."
+}
