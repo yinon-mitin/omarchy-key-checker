@@ -28,7 +28,10 @@ if [[ $here != "$target" ]]; then
   # only touched once the replacement is known to be good, and it is put back if
   # the swap itself fails.
   stage=$(mktemp -d "$config/omarchy/.keycheck-stage.XXXXXX")
-  trap 'rm -rf "${stage:?}"' EXIT
+  # The staging folder holds the previous copy during the swap, so it is only
+  # deleted once nothing in it is needed any more.
+  keep_stage=0
+  trap '[[ $keep_stage == 1 ]] || rm -rf "${stage:?}"' EXIT
   mkdir "$stage/new"
   cp -r "$here"/{manifest.json,README.md,LICENSE,bin,hooks,i18n} "$stage/new"/
   cp "$here"/*.qml "$here"/*.js "$stage/new"/
@@ -36,7 +39,16 @@ if [[ $here != "$target" ]]; then
   omarchy plugin validate "$stage/new" >/dev/null
   if [[ -e $target ]]; then
     mv -T "$target" "$stage/previous"
-    mv -T "$stage/new" "$target" || { mv -T "$stage/previous" "$target"; echo "Could not replace $target; the installed copy was kept" >&2; exit 1; }
+    if ! mv -T "$stage/new" "$target"; then
+      if mv -T "$stage/previous" "$target"; then
+        echo "Could not replace $target; the installed copy was kept" >&2
+      else
+        keep_stage=1
+        echo "Could not replace $target, and could not put the old copy back." >&2
+        echo "The old copy is kept at $stage/previous: move it to $target." >&2
+      fi
+      exit 1
+    fi
   else
     mv -T "$stage/new" "$target"
   fi

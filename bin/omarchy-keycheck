@@ -174,33 +174,55 @@ def read_file(path):
         return None
 
 
-def restore(path, text, keep_prev=True, in_place=False):
-    """Put a file back as it was: its old text, or no file when there was none.
-    in_place keeps the user's own file (and a symlink to it) instead of replacing it."""
+def replace_file(path, text):
+    """Write a file by renaming a finished temporary over it, so an interruption leaves the old
+    file or the new one, never half of one. A symlink is followed, and the mode is kept."""
+    real = os.path.realpath(path)
+    tmp = real + ".keycheck-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    if os.path.exists(real):
+        shutil.copymode(real, tmp)
+    os.replace(tmp, real)
+
+
+def restore(path, text, keep_prev=True):
+    """Put a generated file back as it was: its old text, or no file when there was none."""
     if text is None:
         if os.path.lexists(path):
             os.remove(path)
-    elif in_place:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
     else:
         write_atomic(path, text, keep_prev=keep_prev)
 
 
 def ensure_require_line(path=BINDINGS_LUA):
-    """Return True when the line was (re)added. bindings.lua is the user's file: only append."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except FileNotFoundError:
-        text = ""
+    """Return the text that was appended ("" when the line was already there).
+    bindings.lua is the user's file: only append."""
+    text = read_file(path) or ""
     if re.search(r'^[^-\n]*require\(?\s*,?\s*"hypr\.keycheck"', text, re.M):
-        return False
+        return ""
     if os.path.exists(path):
         shutil.copyfile(path, path + ".keycheck-bak")
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(("" if text.endswith("\n") or not text else "\n") + "\n" + REQUIRE_LINE + "\n")
-    return True
+    appended = ("" if text.endswith("\n") or not text else "\n") + "\n" + REQUIRE_LINE + "\n"
+    replace_file(path, text + appended)
+    return appended
+
+
+def undo_require_line(appended, created, path=BINDINGS_LUA):
+    """Take back exactly what ensure_require_line appended, leaving every other edit alone.
+    Returns None when done, or a message when the file no longer looks as expected and was left as it is."""
+    text = read_file(path)
+    if text is None:
+        return None   # already gone
+    at = text.rfind(appended)
+    if at < 0 or text.count(appended) != 1:
+        return "bindings.lua changed since the line was added, so it was left alone: remove the omarchy-keycheck line by hand"
+    rest = text[:at] + text[at + len(appended):]
+    if created and not rest.strip():
+        os.remove(path)
+    else:
+        replace_file(path, rest)
+    return None
 
 
 # ---- Hyprland ----------------------------------------------------------------
@@ -250,7 +272,7 @@ def cmd_apply(args):
         result["warnings"].append(problem)
     os.makedirs(STATE_DIR, exist_ok=True)
     previous_lua = read_file(LUA)
-    previous_bindings = read_file(BINDINGS_LUA)
+    bindings_existed = os.path.exists(BINDINGS_LUA)
     write_atomic(LUA, to_lua(keys))
     added = ensure_require_line()
     if added:
@@ -259,15 +281,18 @@ def cmd_apply(args):
         errors = reload_and_check()
         if errors:   # put back both files exactly as they were, then reload what worked
             restore(LUA, previous_lua, keep_prev=False)
-            if added:
-                restore(BINDINGS_LUA, previous_bindings, keep_prev=False, in_place=True)
-            result["warnings"] = [w for w in result["warnings"] if "added the omarchy-keycheck line" not in w]
+            stuck = undo_require_line(added, created=not bindings_existed) if added else None
+            if not stuck:
+                result["warnings"] = [w for w in result["warnings"] if "added the omarchy-keycheck line" not in w]
             result["errors"] += ["Hyprland rejected the config: " + e for e in errors]
+            if stuck:
+                result["errors"].append(stuck)
             recovery = reload_and_check()
             if recovery:
                 result["errors"] += ["the recovery reload failed too: " + e for e in recovery]
-                result["errors"].append("the previous bindings are restored on disk but Hyprland has not accepted them")
-            else:
+                if not stuck:
+                    result["errors"].append("the previous bindings are restored on disk but Hyprland has not accepted them")
+            elif not stuck:
                 result["errors"].append("rolled back to the previous bindings")
             return say(result, as_json)
     result["ok"] = True

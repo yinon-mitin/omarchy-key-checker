@@ -165,6 +165,39 @@ class Apply(Base):
         self.assertNotIn("rolled back to the previous bindings", out["errors"])
         self.assertEqual(open(self.bindings).read(), before)
 
+    def test_rollback_keeps_edits_made_meanwhile(self):
+        # the user edits bindings.lua between the apply's write and its rollback: only our line goes
+        text = open(self.bindings).read()
+        appended = self.ok.ensure_require_line(self.bindings)
+        self.assertTrue(appended)
+        current = open(self.bindings).read()
+        open(self.bindings, "w").write("-- edited meanwhile\n" + current + "o.bind('SUPER + Y', 'y', 'true')\n")
+        self.assertIsNone(self.ok.undo_require_line(appended, False, self.bindings))
+        left = open(self.bindings).read()
+        self.assertNotIn("hypr.keycheck", left)
+        self.assertIn("-- edited meanwhile", left)
+        self.assertIn("SUPER + Y", left)
+        self.assertIn(text.strip(), left)
+
+    def test_rollback_leaves_a_changed_file_alone(self):
+        appended = self.ok.ensure_require_line(self.bindings)
+        text = open(self.bindings).read().replace("omarchy-keycheck (generated bindings)", "mine now")
+        open(self.bindings, "w").write(text)
+        problem = self.ok.undo_require_line(appended, False, self.bindings)
+        self.assertIn("left alone", problem)
+        self.assertEqual(open(self.bindings).read(), text)
+
+    def test_rollback_follows_a_symlink_and_keeps_it(self):
+        real = os.path.join(self.tmp, "dotfiles-bindings.lua")
+        shutil.move(self.bindings, real)
+        os.symlink(real, self.bindings)
+        before = open(real).read()
+        r, _ = self.cli("apply", "--json", errors="config error: bad")
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        self.assertTrue(os.path.islink(self.bindings))
+        self.assertEqual(open(real).read(), before)
+        self.assertEqual(sorted(n for n in os.listdir(self.tmp) if n.endswith(".keycheck-tmp")), [])
+
     def test_uninstall_removes_only_what_it_added(self):
         self.cli("apply", "--json")
         hook_dir = os.path.join(self.tmp, "omarchy", "hooks", "post-update.d")
@@ -230,6 +263,29 @@ class Installer(unittest.TestCase):
         r = self.install()
         self.assertNotEqual(r.returncode, 0)
         self.assert_installed_copy_kept()
+
+    def fake_mv(self, failing):
+        """A `mv -T src dst` that fails for the given source suffixes ("new", "previous") and is the real one otherwise."""
+        real = shutil.which("mv")
+        checks = " ".join('*/%s) exit 1;;' % f for f in failing)
+        self.fake("mv", 'case "$2" in %s esac\nexec %s "$@"\n' % (checks, real))
+
+    def test_a_failed_swap_puts_the_old_copy_back(self):
+        self.fake_mv(["new"])
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the installed copy was kept", r.stderr)
+        self.assert_installed_copy_kept()
+
+    def test_when_even_the_restore_fails_the_old_copy_is_kept_and_named(self):
+        self.fake_mv(["new", "previous"])
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        left = [n for n in os.listdir(os.path.join(self.config, "omarchy")) if n.startswith(".keycheck-stage")]
+        self.assertEqual(len(left), 1, "the staging folder holding the old copy is not deleted")
+        kept = os.path.join(self.config, "omarchy", left[0], "previous")
+        self.assertEqual(open(os.path.join(kept, "installed.txt")).read(), "the working plugin")
+        self.assertIn(kept, r.stderr, "the message says where the old copy is")
 
     def test_a_fresh_install_works_and_a_failed_one_leaves_nothing(self):
         shutil.rmtree(self.target)
