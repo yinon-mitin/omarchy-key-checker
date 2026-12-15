@@ -14,12 +14,17 @@ Files:
 
 Only the Python standard library is used (python is a hard dependency of omarchy).
 """
+import contextlib
+import errno
+import fcntl
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HOME = os.path.expanduser("~")
@@ -27,7 +32,11 @@ CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
 SETTINGS = os.environ.get("OMARCHY_KEYCHECK_SETTINGS", os.path.join(CONFIG_HOME, "omarchy", "keycheck", "settings.json"))
 LUA = os.environ.get("OMARCHY_KEYCHECK_LUA", os.path.join(CONFIG_HOME, "hypr", "keycheck.lua"))
 BINDINGS_LUA = os.environ.get("OMARCHY_KEYCHECK_BINDINGS_LUA", os.path.join(CONFIG_HOME, "hypr", "bindings.lua"))
-STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "omarchy-keycheck")
+STATE_HOME = os.environ.get("XDG_STATE_HOME", HOME + "/.local/state")
+# One lock for every plugin that edits bindings.lua, so two of them (or two runs of one) never interleave
+LOCK = os.environ.get("OMARCHY_KEYCHECK_LOCK") or os.path.join(STATE_HOME, "omarchy-bindings-lua.lock")
+LOCK_WAIT = float(os.environ.get("OMARCHY_KEYCHECK_LOCK_WAIT") or 20)
+STATE_DIR = os.path.join(STATE_HOME, "omarchy-keycheck")
 PLUGIN_DIR = os.path.join(CONFIG_HOME, "omarchy", "plugins")
 HOOK_NAME = "yinon-keycheck"
 
@@ -155,16 +164,6 @@ def to_lua(keys):
     return "".join(out)
 
 
-def write_atomic(path, text, keep_prev=True):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if keep_prev and os.path.exists(path):
-        shutil.copyfile(path, path + ".prev")
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
-
-
 def read_file(path):
     """The text of a file, or None when it does not exist."""
     try:
@@ -174,16 +173,76 @@ def read_file(path):
         return None
 
 
-def replace_file(path, text):
+def replace_file(path, text, follow=False):
     """Write a file by renaming a finished temporary over it, so an interruption leaves the old
-    file or the new one, never half of one. A symlink is followed, and the mode is kept."""
-    real = os.path.realpath(path)
-    tmp = real + ".keycheck-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    if os.path.exists(real):
-        shutil.copymode(real, tmp)
-    os.replace(tmp, real)
+    file or the new one, never half of one. The temporary is created exclusively under a name
+    nobody can predict, so a link planted beforehand cannot redirect the write. follow=True
+    writes through a symlink (the user's own bindings.lua) and keeps it a symlink; the mode is kept."""
+    real = os.path.realpath(path) if follow else path
+    directory = os.path.dirname(real) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".keycheck-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(real):
+            shutil.copymode(real, tmp)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, real)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def write_atomic(path, text, keep_prev=True):
+    """replace_file, first keeping the old contents next to it as <path>.prev."""
+    if keep_prev:
+        old = read_file(path)
+        if old is not None:
+            replace_file(path + ".prev", old)
+    replace_file(path, text)
+
+
+class Busy(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def bindings_lock():
+    """Hold the exclusive lock on bindings.lua edits (flock: released when the process ends, never stale).
+    Every command that writes it holds this for its whole read-modify-write, rollback included."""
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES) or time.monotonic() >= deadline:
+                    raise Busy("another keycheck command is changing bindings.lua; try again in a moment")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def locked(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with bindings_lock():
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 def restore(path, text, keep_prev=True):
@@ -202,9 +261,9 @@ def ensure_require_line(path=BINDINGS_LUA):
     if re.search(r'^[^-\n]*require\(?\s*,?\s*"hypr\.keycheck"', text, re.M):
         return ""
     if os.path.exists(path):
-        shutil.copyfile(path, path + ".keycheck-bak")
+        replace_file(path + ".keycheck-bak", text)
     appended = ("" if text.endswith("\n") or not text else "\n") + "\n" + REQUIRE_LINE + "\n"
-    replace_file(path, text + appended)
+    replace_file(path, text + appended, follow=True)
     return appended
 
 
@@ -221,7 +280,7 @@ def undo_require_line(appended, created, path=BINDINGS_LUA):
     if created and not rest.strip():
         os.remove(path)
     else:
-        replace_file(path, rest)
+        replace_file(path, rest, follow=True)
     return None
 
 
@@ -264,6 +323,7 @@ def say(result, as_json):
     return 0 if result["ok"] else 1
 
 
+@locked
 def cmd_apply(args):
     as_json = "--json" in args
     result = {"ok": False, "errors": [], "warnings": []}
@@ -388,13 +448,15 @@ def cmd_doctor(args):
     expected = to_lua(keys)
     current = open(LUA, encoding="utf-8").read() if os.path.exists(LUA) else None
     if current != expected and fix:
-        write_atomic(LUA, expected)
+        with bindings_lock():
+            write_atomic(LUA, expected)
         current = expected
         fixed.append("regenerated keycheck.lua")
     check("generated Lua is current", current == expected, "run `omarchy-keycheck apply`" if current != expected else "")
     present = os.path.exists(BINDINGS_LUA) and bool(re.search(r'require\(?\s*,?\s*"hypr\.keycheck"', open(BINDINGS_LUA, encoding="utf-8").read()))
     if not present and fix:
-        present = ensure_require_line() or True
+        with bindings_lock():
+            present = ensure_require_line() or True
         fixed.append("re-added the line to bindings.lua")
     if fixed and hypr_alive():
         reload_and_check()
@@ -482,11 +544,12 @@ def cmd_close(args):
     return cmd_reset(args)
 
 
+@locked
 def cmd_uninstall(_args):
     if os.path.exists(BINDINGS_LUA):
         text = open(BINDINGS_LUA, encoding="utf-8").read()
         kept = [l for l in text.splitlines() if "hypr.keycheck" not in l]
-        write_atomic(BINDINGS_LUA, "\n".join(kept) + "\n")
+        replace_file(BINDINGS_LUA, "\n".join(kept) + "\n", follow=True)
     for p in (LUA, LUA + ".prev"):
         if os.path.exists(p):
             os.remove(p)
@@ -507,7 +570,15 @@ def main(argv):
     if len(argv) < 2 or argv[1] not in COMMANDS:
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    return COMMANDS[argv[1]](argv[2:])
+    try:
+        return COMMANDS[argv[1]](argv[2:])
+    except Busy as e:
+        if "--json" in argv:
+            print(json.dumps({"ok": False, "errors": [str(e)], "warnings": []}, ensure_ascii=False))
+        else:
+            print("error: " + str(e), file=sys.stderr)
+            print("failed")
+        return 1
 
 
 if __name__ == "__main__":

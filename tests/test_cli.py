@@ -1,5 +1,5 @@
 """Tests for bin/omarchy-keycheck: the hotkey setting, the generated Lua, apply with rollback, uninstall."""
-import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile, unittest
+import fcntl, importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "bin", "omarchy-keycheck")
@@ -197,6 +197,81 @@ class Apply(Base):
         self.assertTrue(os.path.islink(self.bindings))
         self.assertEqual(open(real).read(), before)
         self.assertEqual(sorted(n for n in os.listdir(self.tmp) if n.endswith(".keycheck-tmp")), [])
+
+    def leftovers(self):
+        return sorted(n for n in os.listdir(self.hypr) if n.endswith(".tmp") or n.endswith(".keycheck-tmp"))
+
+    def plant(self, victim, *paths):
+        open(victim, "w").write("precious")
+        for path in paths:
+            os.symlink(victim, path)
+
+    def test_a_link_planted_at_a_predictable_temp_or_backup_path_is_not_followed(self):
+        victim = os.path.join(self.tmp, "victim.txt")
+        lua = self.env["OMARCHY_KEYCHECK_LUA"]
+        self.plant(victim, self.bindings + ".keycheck-tmp", self.bindings + ".tmp", self.bindings + ".keycheck-bak", lua + ".tmp")
+        r, _ = self.cli("apply", "--json")
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+        self.settings('{"keys": "SUPER CTRL + C"}')
+        os.remove(victim)
+        self.plant(victim, lua + ".prev")
+        r, _ = self.cli("apply", "--json")
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+        self.assertEqual(open(victim).read(), "precious", "nothing was written through a planted link")
+        self.assertIn("hypr.keycheck", open(self.bindings).read())
+
+    def test_no_temporary_file_is_left_behind(self):
+        self.cli("apply", "--json")
+        self.cli("apply", "--json", errors="config error: bad")
+        self.assertEqual([n for n in self.leftovers() if n.startswith(".")], [])
+
+    def hold_lock(self):
+        path = os.path.join(self.tmp, "state", "omarchy-bindings-lua.lock")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+        return fd
+
+    def test_apply_gives_up_cleanly_while_another_command_holds_the_lock(self):
+        fd = self.hold_lock()
+        self.env["OMARCHY_KEYCHECK_LOCK_WAIT"] = "0.3"
+        before = open(self.bindings).read()
+        r, _ = self.cli("apply", "--json")
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ok"])
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue([e for e in out["errors"] if "another" in e], out)
+        self.assertEqual(open(self.bindings).read(), before)
+        self.assertFalse(os.path.exists(self.env["OMARCHY_KEYCHECK_LUA"]))
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        r, _ = self.cli("apply", "--json")
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+
+    def test_uninstall_and_doctor_fix_also_wait_for_the_lock(self):
+        self.cli("apply", "--json")
+        self.hold_lock()
+        self.env["OMARCHY_KEYCHECK_LOCK_WAIT"] = "0.3"
+        before = open(self.bindings).read()
+        r, _ = self.cli("uninstall")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(open(self.bindings).read(), before)
+        open(self.bindings, "w").write("-- fresh file written by a migration\n")
+        r, _ = self.cli("doctor", "--fix", "--no-live", "--json")
+        self.assertNotIn("hypr.keycheck", open(self.bindings).read(), "the fix waited, gave up and wrote nothing")
+
+    def test_overlapping_applies_are_serialised(self):
+        original = open(self.bindings).read()
+        self.cli("apply", "--json")   # leaves the fake hyprctl in place
+        open(self.bindings, "w").write(original)
+        os.remove(self.env["OMARCHY_KEYCHECK_LUA"])
+        env = dict(os.environ, **self.env, PATH=os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], HYPRLAND_INSTANCE_SIGNATURE="test")
+        procs = [subprocess.Popen([sys.executable, SCRIPT, "apply", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(8)]
+        results = [(p.communicate(), p.returncode) for p in procs]
+        self.assertEqual([rc for _, rc in results], [0] * 8, results)
+        self.assertEqual(open(self.bindings).read().count("hypr.keycheck"), 1)
+        self.assertIn("o.bind('SUPER + X'", open(self.bindings).read())
+        self.assertEqual([n for n in self.leftovers() if n.startswith(".")], [])
 
     def test_uninstall_removes_only_what_it_added(self):
         self.cli("apply", "--json")
