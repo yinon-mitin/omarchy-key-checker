@@ -165,6 +165,28 @@ def write_atomic(path, text, keep_prev=True):
     os.replace(tmp, path)
 
 
+def read_file(path):
+    """The text of a file, or None when it does not exist."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def restore(path, text, keep_prev=True, in_place=False):
+    """Put a file back as it was: its old text, or no file when there was none.
+    in_place keeps the user's own file (and a symlink to it) instead of replacing it."""
+    if text is None:
+        if os.path.lexists(path):
+            os.remove(path)
+    elif in_place:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        write_atomic(path, text, keep_prev=keep_prev)
+
+
 def ensure_require_line(path=BINDINGS_LUA):
     """Return True when the line was (re)added. bindings.lua is the user's file: only append."""
     try:
@@ -227,19 +249,26 @@ def cmd_apply(args):
     if problem:
         result["warnings"].append(problem)
     os.makedirs(STATE_DIR, exist_ok=True)
-    previous_lua = open(LUA, encoding="utf-8").read() if os.path.exists(LUA) else None
+    previous_lua = read_file(LUA)
+    previous_bindings = read_file(BINDINGS_LUA)
     write_atomic(LUA, to_lua(keys))
-    if ensure_require_line():
+    added = ensure_require_line()
+    if added:
         result["warnings"].append("added the omarchy-keycheck line to bindings.lua")
     if "--no-reload" not in args and hypr_alive():
         errors = reload_and_check()
-        if errors:   # put back what worked
-            if previous_lua is None:
-                os.remove(LUA)
+        if errors:   # put back both files exactly as they were, then reload what worked
+            restore(LUA, previous_lua, keep_prev=False)
+            if added:
+                restore(BINDINGS_LUA, previous_bindings, keep_prev=False, in_place=True)
+            result["warnings"] = [w for w in result["warnings"] if "added the omarchy-keycheck line" not in w]
+            result["errors"] += ["Hyprland rejected the config: " + e for e in errors]
+            recovery = reload_and_check()
+            if recovery:
+                result["errors"] += ["the recovery reload failed too: " + e for e in recovery]
+                result["errors"].append("the previous bindings are restored on disk but Hyprland has not accepted them")
             else:
-                write_atomic(LUA, previous_lua, keep_prev=False)
-            reload_and_check()
-            result["errors"] += ["Hyprland rejected the config: " + e for e in errors] + ["rolled back to the previous bindings"]
+                result["errors"].append("rolled back to the previous bindings")
             return say(result, as_json)
     result["ok"] = True
     return say(result, as_json)
