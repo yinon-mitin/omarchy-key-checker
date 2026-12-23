@@ -60,6 +60,14 @@ class Static(unittest.TestCase):
             unused = {k for k in en if k not in used and k != "title"}
             self.assertFalse(unused, "%s: strings never used: %s" % (os.path.basename(p), unused))
 
+    def test_enter_copies_and_closes(self):
+        """Enter is the end of the job: the chord goes to the clipboard and the panel gets out of the way."""
+        qml = read(os.path.join(ROOT, "Panel.qml"))
+        body = re.search(r"function copyCurrent\(\) \{(.*?)\n  \}", qml, re.S).group(1)
+        self.assertIn('Quickshell.execDetached(["wl-copy", root.current.canonical])', body)
+        self.assertIn("root.dismiss()", body)
+        self.assertLess(body.index("wl-copy"), body.index("root.dismiss()"))
+
     def test_displayed_text_is_plain(self):
         """Descriptions come from command output: no Text may interpret markup."""
         for q in glob.glob(os.path.join(ROOT, "*.qml")):

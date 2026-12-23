@@ -7,7 +7,7 @@ import "Chord.js" as Chord
 import "Resolve.js" as Resolve
 
 // Key checker: press any shortcut and see what it is and what it does.
-// Esc closes, Enter copies the chord, everything else is a chord to look at.
+// Esc closes, Enter copies the chord and closes, everything else is a chord to look at.
 //
 // The look follows the Omarchy theme through Shell.qml. If that adapter fails
 // to load (Omarchy renamed something inside the shell) plain colors are used.
@@ -29,7 +29,6 @@ Item {
   property var sources: ({ own: null, print: null, hypr: null })
   property var history: []           // newest first
   property var current: null         // { mask, key, canonical, known, code, answer }
-  property string copiedText: ""
 
   function setSource(name, list) {
     var next = ({ own: sources.own, print: sources.print, hypr: sources.hypr })
@@ -76,7 +75,6 @@ Item {
   function open(payloadJson) {
     root.current = null
     root.history = []
-    root.copiedText = ""
     root.sources = ({ own: null, print: null, hypr: null })
     root.reload()
     root.opened = true
@@ -103,7 +101,6 @@ Item {
         root.history = [root.current].concat(root.history).slice(0, 5)
       }
       root.current = c
-      root.copiedText = ""
     }
     onCopyRequested: root.copyCurrent()
     onCloseRequested: root.dismiss()
@@ -113,10 +110,8 @@ Item {
   function copyCurrent() {
     if (!root.current) return
     Quickshell.execDetached(["wl-copy", root.current.canonical])
-    root.copiedText = root.current.canonical
-    copiedTimer.restart()
+    root.dismiss()
   }
-  Timer { id: copiedTimer; interval: 1600; onTriggered: root.copiedText = "" }
 
   // ---- what is on screen ------------------------------------------------------
 
@@ -259,9 +254,9 @@ Item {
         Text {
           Layout.alignment: Qt.AlignHCenter
           visible: text !== ""
-          text: root.copiedText !== "" ? root.theme.tr("copied", "Copied") + ": " + root.copiedText : root.answerNote
+          text: root.answerNote
           textFormat: Text.PlainText
-          color: root.copiedText !== "" ? root.theme.accent : root.theme.dim
+          color: root.theme.dim
           font.family: root.theme.font
           font.pixelSize: root.theme.space(15)
         }
@@ -302,7 +297,7 @@ Item {
 
         Text {
           Layout.alignment: Qt.AlignHCenter
-          text: root.theme.tr("hint.keys", "Enter copies · Esc closes")
+          text: root.theme.tr("hint.keys", "Enter copies and closes · Esc closes")
           textFormat: Text.PlainText
           color: root.theme.dim
           font.family: root.theme.font

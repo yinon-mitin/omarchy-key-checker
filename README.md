@@ -8,7 +8,7 @@ Plugin id: `io.github.yinon-mitin.keycheck` · kind: `panel` · Omarchy 4.5 / 4.
 |:--|:--|
 | <kbd>Super</kbd> <kbd>Shift</kbd> <kbd>K</kbd> | open the checker |
 | any chord | show what it is bound to, and what it does; the last chords stay listed below |
-| <kbd>Enter</kbd> | copy the chord in Hyprland's form (`SUPER + RETURN`) |
+| <kbd>Enter</kbd> | copy the chord in Hyprland's form (`SUPER + RETURN`) and close |
 | <kbd>Esc</kbd> | close (`Super+Esc` is just another chord to check) |
 
 Chords are recognised by key position, not by the letter typed, so they read the same in the Russian layout. The power button is never captured. If the list of bindings cannot be read (Omarchy changed its format) the checker says so instead of "nothing is bound".
